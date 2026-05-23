@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,6 +54,9 @@ func (m *BrowserTrustMiddleware) Handler(next http.Handler) http.Handler {
 				http.Error(w, "Forbidden", http.StatusForbidden)
 				return
 			}
+		} else if strings.TrimSpace(r.Header.Get("Cookie")) != "" {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
 		}
 
 		next.ServeHTTP(w, r)
@@ -80,12 +84,7 @@ func normalizeRequestOrigin(origin string) (string, bool) {
 		return "", false
 	}
 
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", false
-	}
-
-	return scheme + "://" + strings.ToLower(parsed.Host), true
+	return normalizeRequestURLOrigin(parsed)
 }
 
 func normalizeRequestRefererOrigin(referer string) (string, bool) {
@@ -94,10 +93,32 @@ func normalizeRequestRefererOrigin(referer string) (string, bool) {
 		return "", false
 	}
 
+	return normalizeRequestURLOrigin(parsed)
+}
+
+func normalizeRequestURLOrigin(parsed *url.URL) (string, bool) {
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "http" && scheme != "https" {
 		return "", false
 	}
 
-	return scheme + "://" + strings.ToLower(parsed.Host), true
+	rawHost := parsed.Host
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return "", false
+	}
+	port := parsed.Port()
+	if port == "" && rawHost != parsed.Hostname() && !(strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]")) {
+		return "", false
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return scheme + "://" + host, true
 }

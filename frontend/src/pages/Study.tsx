@@ -341,6 +341,9 @@ const markdownComponents: Components = {
       </a>
     );
   },
+  img({ alt }) {
+    return alt ? <span>{alt}</span> : null;
+  },
   pre({ children }) {
     const [codeNode] = Children.toArray(children);
 

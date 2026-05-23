@@ -286,6 +286,23 @@ describe('Study', () => {
     expect(screen.queryByRole('link', { name: 'Bad' })).not.toBeInTheDocument();
   });
 
+  it('does not render markdown images as remote content', async () => {
+    mockedApi.getStudySession.mockResolvedValueOnce({
+      due_cards: [
+        {
+          ...studyCard,
+          front: '![tracking pixel](https://example.com/pixel.png)',
+        },
+      ],
+      pending_learning_cards: [],
+    });
+
+    renderStudy();
+
+    await screen.findByText('tracking pixel');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
   it('renders nonconsecutive numeric problem IDs as literal card text', async () => {
     mockedApi.getStudySession.mockResolvedValueOnce({
       due_cards: [

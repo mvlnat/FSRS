@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { startAuthentication } from '@simplewebauthn/browser';
 import * as api from '../api/client';
 import type { User } from '../types';
 import { AuthContext, type AuthState, type AuthContextType } from './auth-context';
@@ -79,6 +80,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const loginWithPasskey = async () => {
+    setState((current) => ({ ...current, loading: true, error: null }));
+    try {
+      const optionsJSON = await api.beginPasskeyLogin();
+      const response = await startAuthentication({ optionsJSON });
+      const user = await api.finishPasskeyLogin(response);
+      setAuthenticated(user);
+      return user;
+    } catch (err) {
+      setAuthError(err, 'Passkey login failed');
+      throw err;
+    }
+  };
+
   const register = async (email: string, password: string) => {
     setState((current) => ({ ...current, loading: true, error: null }));
     try {
@@ -104,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading: state.loading,
     error: state.error,
     login,
+    loginWithPasskey,
     register,
     logout,
     isAuthenticated: !!state.user,

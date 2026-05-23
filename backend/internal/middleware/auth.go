@@ -30,20 +30,26 @@ type TokenClaims struct {
 }
 
 type AuthMiddleware struct {
-	jwtSecret []byte
-	userRepo  UserReader
+	jwtSecret          []byte
+	userRepo           UserReader
+	acceptLegacyCookie bool
 }
 
 func NewAuthMiddleware(jwtSecret string, userRepo UserReader) *AuthMiddleware {
 	return &AuthMiddleware{
-		jwtSecret: []byte(jwtSecret),
-		userRepo:  userRepo,
+		jwtSecret:          []byte(jwtSecret),
+		userRepo:           userRepo,
+		acceptLegacyCookie: true,
 	}
+}
+
+func (m *AuthMiddleware) SetAcceptLegacyCookie(accept bool) {
+	m.acceptLegacyCookie = accept
 }
 
 func (m *AuthMiddleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tokenString := tokenFromRequest(r)
+		tokenString := m.tokenFromRequest(r)
 
 		// Fall back to Authorization header
 		if tokenString == "" {
@@ -64,7 +70,7 @@ func (m *AuthMiddleware) Handler(next http.Handler) http.Handler {
 				return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 			}
 			return m.jwtSecret, nil
-		})
+		}, jwt.WithExpirationRequired())
 		if err != nil || !token.Valid {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -89,10 +95,13 @@ func (m *AuthMiddleware) Handler(next http.Handler) http.Handler {
 	})
 }
 
-func tokenFromRequest(r *http.Request) string {
-	for _, cookieName := range []string{SecureTokenCookieName, LegacyTokenCookieName} {
-		cookie, err := r.Cookie(cookieName)
-		if err == nil {
+func (m *AuthMiddleware) tokenFromRequest(r *http.Request) string {
+	if cookie, err := r.Cookie(SecureTokenCookieName); err == nil {
+		return cookie.Value
+	}
+
+	if m.acceptLegacyCookie {
+		if cookie, err := r.Cookie(LegacyTokenCookieName); err == nil {
 			return cookie.Value
 		}
 	}

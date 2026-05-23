@@ -1,10 +1,10 @@
 import { useState, useCallback, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DemoContext } from './demo-context';
-import { enableDemoMode, disableDemoMode } from '../demo/demoApi';
+import { enableDemoMode, disableDemoMode, isDemoModeEnabled } from '../demo/demoApi';
 
 export function DemoProvider({ children }: { children: ReactNode }) {
-  const [isDemo, setIsDemo] = useState(false);
+  const [isDemo, setIsDemo] = useState(() => isDemoModeEnabled());
   const [showPrompt, setShowPrompt] = useState(false);
   const [promptAction, setPromptAction] = useState('');
   const navigate = useNavigate();

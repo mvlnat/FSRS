@@ -1,3 +1,9 @@
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from '@simplewebauthn/browser';
 import type { User, Deck, DeckWithStats, Card, CardWithState, CardState, StudySession, Tag, DueCalendarDay } from '../types';
 
 const API_BASE = import.meta.env.PROD ? '/api' : 'http://localhost:8080/api';
@@ -16,6 +22,10 @@ class ApiError extends Error {
 
 function notifyUnauthorized(requestId: number) {
   window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: { requestId } }));
+}
+
+interface RequestOptions extends RequestInit {
+  notifyUnauthorized?: boolean;
 }
 
 export function onUnauthorized(callback: (requestId: number) => void) {
@@ -37,20 +47,21 @@ export function getLatestRequestId() {
   return latestRequestId;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { notifyUnauthorized: shouldNotifyUnauthorized = true, ...fetchOptions } = options;
   const requestId = ++latestRequestId;
   const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
+    ...fetchOptions,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...options.headers,
+      ...fetchOptions.headers,
     },
   });
 
   if (!response.ok) {
     const text = await response.text();
-    if (response.status === 401) {
+    if (response.status === 401 && shouldNotifyUnauthorized) {
       notifyUnauthorized(requestId);
     }
     throw new ApiError(response.status, text || response.statusText);
@@ -77,6 +88,13 @@ export interface ApiMessageResponse {
   message: string;
 }
 
+export interface Passkey {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
 // Auth
 export async function register(email: string, password: string): Promise<void> {
   return request<void>('/auth/register', {
@@ -89,6 +107,44 @@ export async function login(email: string, password: string): Promise<User> {
   return request<User>('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
+    notifyUnauthorized: false,
+  });
+}
+
+export async function beginPasskeyLogin(): Promise<PublicKeyCredentialRequestOptionsJSON> {
+  return request<PublicKeyCredentialRequestOptionsJSON>('/auth/passkeys/login/options', {
+    method: 'POST',
+  });
+}
+
+export async function finishPasskeyLogin(response: AuthenticationResponseJSON): Promise<User> {
+  return request<User>('/auth/passkeys/login/verify', {
+    method: 'POST',
+    body: JSON.stringify(response),
+    notifyUnauthorized: false,
+  });
+}
+
+export async function listPasskeys(): Promise<Passkey[]> {
+  return request<Passkey[]>('/auth/passkeys');
+}
+
+export async function beginPasskeyRegistration(): Promise<PublicKeyCredentialCreationOptionsJSON> {
+  return request<PublicKeyCredentialCreationOptionsJSON>('/auth/passkeys/register/options', {
+    method: 'POST',
+  });
+}
+
+export async function finishPasskeyRegistration(response: RegistrationResponseJSON): Promise<ApiMessageResponse> {
+  return request<ApiMessageResponse>('/auth/passkeys/register/verify', {
+    method: 'POST',
+    body: JSON.stringify(response),
+  });
+}
+
+export async function deletePasskey(id: string): Promise<void> {
+  return request<void>(`/auth/passkeys/${id}`, {
+    method: 'DELETE',
   });
 }
 

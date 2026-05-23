@@ -159,6 +159,7 @@ Useful flags:
 - `docker-compose.yml` assumes HTTPS termination and mounted certificates at `./certs/fullchain.pem` and `./certs/privkey.pem`.
 - `docker-compose.prod.yml` is the production-targeted stack and mounts `/etc/letsencrypt` read-only so the shared edge can serve each hostname's certificate.
 - The backend now refuses to start in production unless `SECURE_COOKIES=true`.
+- Passkey/WebAuthn credentials are scoped to the domain in `APP_BASE_URL` by default. Set `WEBAUTHN_RP_ID` only when you intentionally want credentials scoped to a parent domain.
 - The production VM is a runtime host, not a build host. Keep builds local and publish prebuilt Docker images to the VM.
 - After a successful deploy, `/root/fsrs` should normally contain only `.env`, `docker-compose.prod.yml`, and `nginx.conf`. Source trees, `node_modules`, temporary tar archives, local cert copies, and other dev/release leftovers should be removed.
 - Current production host: `root@5.78.201.47`

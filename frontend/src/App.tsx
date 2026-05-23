@@ -14,6 +14,7 @@ import { Register } from './pages/Register';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { ResetPassword } from './pages/ResetPassword';
 import { VerifyEmail } from './pages/VerifyEmail';
+import { Account } from './pages/Account';
 import { Decks } from './pages/Decks';
 import { DeckEdit } from './pages/DeckEdit';
 import { Study } from './pages/Study';
@@ -23,9 +24,11 @@ import './App.css';
 function AuthRoute({
   children,
   publicOnly = false,
+  allowDemo = true,
 }: {
   children: React.ReactNode;
   publicOnly?: boolean;
+  allowDemo?: boolean;
 }) {
   const { isAuthenticated, loading } = useAuth();
   const { isDemo } = useDemo();
@@ -38,8 +41,8 @@ function AuthRoute({
     );
   }
 
-  // In demo mode, treat user as authenticated
-  const effectivelyAuthenticated = isAuthenticated || isDemo;
+  // Most protected app surfaces are available in demo mode.
+  const effectivelyAuthenticated = (isAuthenticated && !isDemo) || (allowDemo && isDemo);
 
   if (publicOnly) {
     return !effectivelyAuthenticated ? <>{children}</> : <Navigate to="/" />;
@@ -118,6 +121,7 @@ function Layout({ children }: { children: React.ReactNode }) {
           <Link to="/" className="header-title">FSRS</Link>
           <nav className="header-nav" aria-label="Primary">
             <Link to="/about" className="header-link">About</Link>
+            {user && !isDemo && <Link to="/account" className="header-link">Account</Link>}
           </nav>
         </div>
         {showUserInfo && (
@@ -181,6 +185,14 @@ function App() {
               element={
                 <AuthRoute publicOnly>
                   <VerifyEmail />
+                </AuthRoute>
+              }
+            />
+            <Route
+              path="/account"
+              element={
+                <AuthRoute allowDemo={false}>
+                  <Account />
                 </AuthRoute>
               }
             />

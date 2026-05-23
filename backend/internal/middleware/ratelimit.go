@@ -1,9 +1,7 @@
 package middleware
 
 import (
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -85,20 +83,7 @@ func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 }
 
 // getClientIP extracts the client IP address from the request.
-// When proxy trust is enabled, prefer X-Real-IP from the reverse proxy.
+// When proxy trust is enabled, prefer X-Real-IP from local/private proxy hops.
 func (rl *RateLimiter) getClientIP(r *http.Request) string {
-	if rl.trustProxy {
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if parsedIP := net.ParseIP(realIP); parsedIP != nil {
-				return parsedIP.String()
-			}
-		}
-	}
-
-	// Fall back to RemoteAddr, stripping the port
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
+	return clientIPFromRequest(r, rl.trustProxy)
 }

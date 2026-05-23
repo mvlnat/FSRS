@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	webauthnlib "github.com/go-webauthn/webauthn/webauthn"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -92,6 +93,9 @@ type AuthHandler struct {
 	secureCookies  bool
 	appBaseURL     string
 	authThrottle   authThrottle
+	passkeyRepo    authPasskeyStore
+	webAuthn       *webauthnlib.WebAuthn
+	webAuthnRPID   string
 }
 
 func NewAuthHandler(
@@ -114,6 +118,12 @@ func NewAuthHandler(
 
 func (h *AuthHandler) SetAuthThrottle(throttle authThrottle) {
 	h.authThrottle = throttle
+}
+
+func (h *AuthHandler) SetPasskeys(passkeyRepo authPasskeyStore, webAuthn *webauthnlib.WebAuthn, rpid string) {
+	h.passkeyRepo = passkeyRepo
+	h.webAuthn = webAuthn
+	h.webAuthnRPID = strings.ToLower(strings.TrimSpace(rpid))
 }
 
 type registerRequest struct {

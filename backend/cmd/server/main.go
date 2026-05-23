@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
+	"github.com/go-webauthn/webauthn/protocol"
+	webauthnlib "github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/ziyangli/fsrs/backend/internal/bootstrap"
 	"github.com/ziyangli/fsrs/backend/internal/handler"
@@ -79,6 +83,7 @@ func main() {
 	userRepo := repository.NewUserRepository(db)
 	authEmailTokenRepo := repository.NewAuthEmailTokenRepository(db)
 	authThrottleRepo := repository.NewAuthThrottleRepository(db)
+	passkeyRepo := repository.NewPasskeyRepository(db)
 	deckRepo := repository.NewDeckRepository(db)
 	cardRepo := repository.NewCardRepository(db)
 	tagRepo := repository.NewTagRepository(db)
@@ -91,6 +96,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("Invalid APP_BASE_URL: %v", err)
 	}
+	webAuthnRPID, err := getWebAuthnRPID(appBaseURL)
+	if err != nil {
+		log.Fatalf("Invalid WEBAUTHN_RP_ID: %v", err)
+	}
+	webAuthn, err := webauthnlib.New(&webauthnlib.Config{
+		RPDisplayName: "FSRS",
+		RPID:          webAuthnRPID,
+		RPOrigins:     []string{appBaseURL},
+	})
+	if err != nil {
+		log.Fatalf("Invalid WebAuthn configuration: %v", err)
+	}
 	authEmailSender, err := newAuthEmailSender(environment)
 	if err != nil {
 		log.Fatalf("Invalid email sender configuration: %v", err)
@@ -98,6 +115,7 @@ func main() {
 
 	authHandler := handler.NewAuthHandler(userRepo, authEmailTokenRepo, authEmailSender, jwtSecret, secureCookies, appBaseURL)
 	authHandler.SetAuthThrottle(authThrottleRepo)
+	authHandler.SetPasskeys(passkeyRepo, webAuthn, webAuthnRPID)
 	deckHandler := handler.NewDeckHandler(deckRepo, cardRepo)
 	cardHandler := handler.NewCardHandler(cardRepo, deckRepo, tagRepo)
 	studyHandler := handler.NewStudyHandler(cardRepo, deckRepo, fsrsService)
@@ -105,6 +123,7 @@ func main() {
 
 	// Initialize middleware
 	authMiddleware := middleware.NewAuthMiddleware(jwtSecret, userRepo)
+	authMiddleware.SetAcceptLegacyCookie(!secureCookies)
 	browserTrustMiddleware := middleware.NewBrowserTrustMiddleware(allowedOrigins)
 	authRateLimiter := middleware.NewAuthRateLimitMiddleware(
 		authThrottleRepo,
@@ -135,6 +154,8 @@ func main() {
 		r.Use(authRateLimiter.Handler)
 		r.Post("/api/auth/register", authHandler.Register)
 		r.Post("/api/auth/login", authHandler.Login)
+		r.Post("/api/auth/passkeys/login/options", authHandler.BeginPasskeyLogin)
+		r.Post("/api/auth/passkeys/login/verify", authHandler.FinishPasskeyLogin)
 		r.Post("/api/auth/verify-email/resend", authHandler.ResendVerificationEmail)
 		r.Post("/api/auth/verify-email/confirm", authHandler.ConfirmEmailVerification)
 		r.Post("/api/auth/password-reset/request", authHandler.RequestPasswordReset)
@@ -148,6 +169,10 @@ func main() {
 		// Auth
 		r.Post("/api/auth/logout", authHandler.Logout)
 		r.Get("/api/auth/me", authHandler.Me)
+		r.Get("/api/auth/passkeys", authHandler.ListPasskeys)
+		r.Post("/api/auth/passkeys/register/options", authHandler.BeginPasskeyRegistration)
+		r.Post("/api/auth/passkeys/register/verify", authHandler.FinishPasskeyRegistration)
+		r.Delete("/api/auth/passkeys/{id}", authHandler.DeletePasskey)
 
 		// Decks
 		r.Get("/api/decks", deckHandler.List)
@@ -224,6 +249,95 @@ func getAppBaseURL(environment string) (string, error) {
 	}
 
 	return normalized, nil
+}
+
+func getWebAuthnRPID(appBaseURL string) (string, error) {
+	parsed, err := url.Parse(appBaseURL)
+	if err != nil || parsed.Hostname() == "" {
+		return "", fmt.Errorf("could not derive RP ID from APP_BASE_URL %q", appBaseURL)
+	}
+
+	originHost, err := normalizeWebAuthnRPID(parsed.Hostname())
+	if err != nil {
+		return "", fmt.Errorf("could not derive RP ID from APP_BASE_URL %q: %w", appBaseURL, err)
+	}
+
+	if value := strings.TrimSpace(os.Getenv("WEBAUTHN_RP_ID")); value != "" {
+		rpid, err := normalizeWebAuthnRPID(value)
+		if err != nil {
+			return "", err
+		}
+		if !isWebAuthnRPIDAllowedForHost(rpid, originHost) {
+			return "", fmt.Errorf("RP ID %q must be %q or a parent domain of APP_BASE_URL host %q", rpid, originHost, originHost)
+		}
+		return rpid, nil
+	}
+
+	return originHost, nil
+}
+
+func normalizeWebAuthnRPID(value string) (string, error) {
+	rpid := strings.ToLower(strings.TrimSpace(value))
+	if rpid == "" {
+		return "", fmt.Errorf("RP ID is required")
+	}
+	if net.ParseIP(rpid) != nil {
+		if err := protocol.ValidateRPID(rpid); err != nil {
+			return "", fmt.Errorf("RP ID %q must be a valid WebAuthn relying party ID: %w", value, err)
+		}
+		return rpid, nil
+	}
+	if strings.Contains(rpid, "://") || strings.ContainsAny(rpid, "/?#@\\") {
+		return "", fmt.Errorf("RP ID %q must be a hostname, not a URL", value)
+	}
+	if strings.Contains(rpid, ":") {
+		return "", fmt.Errorf("RP ID %q must not include a port", value)
+	}
+	if strings.Contains(rpid, "*") {
+		return "", fmt.Errorf("RP ID %q must not include wildcards", value)
+	}
+	if len(rpid) > 253 || strings.HasPrefix(rpid, ".") || strings.HasSuffix(rpid, ".") || strings.Contains(rpid, "..") {
+		return "", fmt.Errorf("RP ID %q must be a valid hostname", value)
+	}
+	for _, label := range strings.Split(rpid, ".") {
+		if len(label) == 0 || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("RP ID %q must be a valid hostname", value)
+		}
+		for _, ch := range label {
+			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+				continue
+			}
+			return "", fmt.Errorf("RP ID %q must contain only DNS hostname characters", value)
+		}
+	}
+	if err := protocol.ValidateRPID(rpid); err != nil {
+		return "", fmt.Errorf("RP ID %q must be a valid WebAuthn relying party ID: %w", value, err)
+	}
+	if err := validateWebAuthnRegistrableRPID(rpid); err != nil {
+		return "", err
+	}
+
+	return rpid, nil
+}
+
+func isWebAuthnRPIDAllowedForHost(rpid, host string) bool {
+	if net.ParseIP(host) != nil || net.ParseIP(rpid) != nil {
+		return host == rpid
+	}
+
+	return host == rpid || strings.HasSuffix(host, "."+rpid)
+}
+
+func validateWebAuthnRegistrableRPID(rpid string) error {
+	if rpid == "localhost" || net.ParseIP(rpid) != nil {
+		return nil
+	}
+
+	if _, err := publicsuffix.EffectiveTLDPlusOne(rpid); err != nil {
+		return fmt.Errorf("RP ID %q must not be a public suffix", rpid)
+	}
+
+	return nil
 }
 
 func newAuthEmailSender(environment string) (interface {
@@ -315,7 +429,25 @@ func normalizeOrigin(origin string) (string, error) {
 		return "", fmt.Errorf("origin %q must use http or https", origin)
 	}
 
-	return scheme + "://" + strings.ToLower(parsed.Host), nil
+	rawHost := parsed.Host
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("origin %q must include a host", origin)
+	}
+	port := parsed.Port()
+	if port == "" && rawHost != parsed.Hostname() && !(strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]")) {
+		return "", fmt.Errorf("origin %q must include a valid port", origin)
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+
+	return scheme + "://" + host, nil
 }
 
 func validateJWTSecret(environment, jwtSecret string) error {

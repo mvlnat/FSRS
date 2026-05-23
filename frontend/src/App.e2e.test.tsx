@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import App from './App';
+import { disableDemoMode, enableDemoMode } from './demo/demoApi';
 import { createMockApiServer } from './test/mockApiServer';
 import type { CardWithState, Deck, User } from './types';
 
@@ -11,6 +12,7 @@ describe('App end-to-end flows', () => {
   afterEach(() => {
     restoreServer?.();
     restoreServer = undefined;
+    disableDemoMode();
     window.history.replaceState({}, '', '/');
   });
 
@@ -125,6 +127,18 @@ describe('App end-to-end flows', () => {
     await screen.findByRole('heading', { name: 'Learn Smarter, Not Harder' });
     expect(screen.getByText(/What is Spaced Repetition/i)).toBeInTheDocument();
     expect(screen.getByText(/helps you memorize anything efficiently/i)).toBeInTheDocument();
+  });
+
+  it('does not treat restored demo mode as a real account session', async () => {
+    enableDemoMode();
+    window.history.replaceState({}, '', '/account');
+
+    render(<App />);
+
+    await screen.findByRole('heading', { name: 'My Decks' });
+    expect(screen.getByText('Demo Mode')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Account' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Account' })).not.toBeInTheDocument();
   });
 
   it('supports requesting a password reset from the login page', async () => {

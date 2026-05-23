@@ -3,10 +3,8 @@ package middleware
 import (
 	"context"
 	"math"
-	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -57,7 +55,7 @@ func (m *AuthRateLimitMiddleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
-		clientIP := authClientIP(r, m.trustProxy)
+		clientIP := clientIPFromRequest(r, m.trustProxy)
 		allowed, retryAfter, err := m.throttle.Allow(
 			r.Context(),
 			m.scope,
@@ -78,22 +76,6 @@ func (m *AuthRateLimitMiddleware) Handler(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-func authClientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if parsedIP := net.ParseIP(realIP); parsedIP != nil {
-				return parsedIP.String()
-			}
-		}
-	}
-
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
 }
 
 func writeRetryAfter(w http.ResponseWriter, retryAfter time.Duration) {

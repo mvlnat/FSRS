@@ -1,5 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { startAuthentication } from '@simplewebauthn/browser';
+import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { User } from '../types';
@@ -10,13 +12,20 @@ import { useAuth } from './useAuth';
 vi.mock('../api/client', () => ({
   getMe: vi.fn(),
   login: vi.fn(),
+  beginPasskeyLogin: vi.fn(),
+  finishPasskeyLogin: vi.fn(),
   register: vi.fn(),
   logout: vi.fn(),
   onUnauthorized: vi.fn(),
   getLatestRequestId: vi.fn(),
 }));
 
+vi.mock('@simplewebauthn/browser', () => ({
+  startAuthentication: vi.fn(),
+}));
+
 const mockedApi = vi.mocked(api);
+const mockedStartAuthentication = vi.mocked(startAuthentication);
 let unauthorizedHandler: ((requestId: number) => void) | null = null;
 
 function deferred<T>() {
@@ -43,10 +52,14 @@ function AuthStateHarness() {
 }
 
 function AuthActionHarness() {
-  const { user, error, login, register, isAuthenticated } = useAuth();
+  const { user, error, login, loginWithPasskey, register, isAuthenticated } = useAuth();
 
   const handleLogin = () => {
     void login('ada@example.com', 'secret123').catch(() => undefined);
+  };
+
+  const handlePasskeyLogin = () => {
+    void loginWithPasskey().catch(() => undefined);
   };
 
   const handleRegister = () => {
@@ -59,6 +72,7 @@ function AuthActionHarness() {
       <div data-testid="error">{error ?? 'none'}</div>
       <div data-testid="authenticated">{String(isAuthenticated)}</div>
       <button onClick={handleLogin}>Log In</button>
+      <button onClick={handlePasskeyLogin}>Passkey</button>
       <button onClick={handleRegister}>Register</button>
     </div>
   );
@@ -127,6 +141,48 @@ describe('AuthProvider', () => {
       expect(screen.getByTestId('user-email')).toHaveTextContent('ada@example.com');
     });
     expect(mockedApi.login).toHaveBeenCalledWith('ada@example.com', 'secret123');
+    expect(screen.getByTestId('error')).toHaveTextContent('none');
+  });
+
+  it('updates the session state after a successful passkey login', async () => {
+    const sessionUser: User = { id: 'user-3', email: 'grace@example.com' };
+    const optionsJSON: PublicKeyCredentialRequestOptionsJSON = {
+      challenge: 'challenge',
+      rpId: 'localhost',
+      userVerification: 'required',
+    };
+    const credentialJSON: AuthenticationResponseJSON = {
+      id: 'credential-id',
+      rawId: 'credential-id',
+      response: {
+        authenticatorData: 'authenticator-data',
+        clientDataJSON: 'client-data',
+        signature: 'signature',
+        userHandle: 'user-handle',
+      },
+      clientExtensionResults: {},
+      type: 'public-key',
+    };
+    mockedApi.getMe.mockRejectedValue(new Error('missing session'));
+    mockedApi.beginPasskeyLogin.mockResolvedValue(optionsJSON);
+    mockedStartAuthentication.mockResolvedValue(credentialJSON);
+    mockedApi.finishPasskeyLogin.mockResolvedValue(sessionUser);
+    const user = userEvent.setup();
+
+    renderWithProvider(<AuthActionHarness />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user-email')).toHaveTextContent('none');
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Passkey' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user-email')).toHaveTextContent(sessionUser.email);
+    });
+    expect(mockedApi.beginPasskeyLogin).toHaveBeenCalledOnce();
+    expect(mockedStartAuthentication).toHaveBeenCalledWith({ optionsJSON });
+    expect(mockedApi.finishPasskeyLogin).toHaveBeenCalledWith(credentialJSON);
     expect(screen.getByTestId('error')).toHaveTextContent('none');
   });
 

@@ -138,6 +138,39 @@ func TestAuthRateLimitMiddleware_UsesTrustedProxyHeader(t *testing.T) {
 	}
 }
 
+func TestAuthRateLimitMiddleware_IgnoresProxyHeaderFromPublicRemoteAddr(t *testing.T) {
+	middleware := NewAuthRateLimitMiddleware(
+		fakeAuthThrottle{
+			allowFn: func(_ context.Context, _ string, key string, _ int, _ time.Duration, _ time.Duration) (bool, time.Duration, error) {
+				if key != "203.0.113.10" {
+					t.Fatalf("key = %q, want %q", key, "203.0.113.10")
+				}
+				return true, 0, nil
+			},
+		},
+		"auth_ip",
+		20,
+		5*time.Minute,
+		15*time.Minute,
+	)
+	middleware.SetTrustProxy(true)
+
+	handler := middleware.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/register", nil)
+	req.RemoteAddr = "203.0.113.10:1234"
+	req.Header.Set("X-Real-IP", "198.51.100.20")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("got status %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
 func TestAuthRateLimitMiddleware_HandlesThrottleError(t *testing.T) {
 	middleware := NewAuthRateLimitMiddleware(
 		fakeAuthThrottle{

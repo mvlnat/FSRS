@@ -126,6 +126,33 @@ func TestRateLimiter_IgnoresSpoofedXForwardedFor(t *testing.T) {
 	}
 }
 
+func TestRateLimiter_IgnoresProxyHeaderFromPublicRemoteAddr(t *testing.T) {
+	rl := NewRateLimiter(1, time.Second)
+	rl.SetTrustProxy(true)
+
+	handler := rl.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.RemoteAddr = "203.0.113.10:12345"
+	req.Header.Set("X-Real-IP", "10.0.0.1")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("1st request: got status %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.RemoteAddr = "203.0.113.10:12345"
+	req.Header.Set("X-Real-IP", "10.0.0.2")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("2nd request: got status %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+}
+
 func TestRateLimiter_WindowExpiry(t *testing.T) {
 	// 1 request per 100ms
 	rl := NewRateLimiter(1, 100*time.Millisecond)

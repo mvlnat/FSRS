@@ -10,7 +10,7 @@ export function Login() {
   const [error, setError] = useState('');
   const [emailNotVerified, setEmailNotVerified] = useState(false);
   const [resendStatus, setResendStatus] = useState<'idle' | 'sending' | 'sent'>('idle');
-  const { login, loading } = useAuth();
+  const { login, loginWithPasskey, loading } = useAuth();
   const { enterDemo } = useDemo();
   const navigate = useNavigate();
   const location = useLocation();
@@ -52,6 +52,18 @@ export function Login() {
     navigate('/');
   };
 
+  const handlePasskeyLogin = async () => {
+    setError('');
+    setEmailNotVerified(false);
+    setResendStatus('idle');
+    try {
+      await loginWithPasskey();
+      navigate('/');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Passkey login failed');
+    }
+  };
+
   return (
     <div className="auth-container">
       <h1>Login</h1>
@@ -86,6 +98,7 @@ export function Login() {
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            autoComplete="username webauthn"
             required
           />
         </div>
@@ -96,6 +109,7 @@ export function Login() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
             required
           />
         </div>
@@ -109,6 +123,12 @@ export function Login() {
       <p>
         Don&apos;t have an account? <Link to="/register">Register</Link>
       </p>
+      <div className="demo-divider">
+        <span>or</span>
+      </div>
+      <button type="button" onClick={handlePasskeyLogin} className="btn-passkey" disabled={loading}>
+        Sign in with passkey
+      </button>
       <div className="demo-divider">
         <span>or</span>
       </div>
