@@ -19,6 +19,7 @@ export function Account() {
   const { user } = useAuth();
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [loading, setLoading] = useState(true);
+  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -40,14 +41,18 @@ export function Account() {
     void loadPasskeys();
   }, []);
 
-  const handleAddPasskey = async () => {
+  const handleAddPasskey = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!user) return;
     setBusy(true);
+    setPassword('');
     setError('');
     setMessage('');
     try {
-      const optionsJSON = await api.beginPasskeyRegistration();
+      await api.login(user.email, password);
+      const { ceremonyId, options: optionsJSON } = await api.beginPasskeyRegistration();
       const response = await startRegistration({ optionsJSON });
-      await api.finishPasskeyRegistration(response);
+      await api.finishPasskeyRegistration(ceremonyId, response);
       setMessage('Passkey added.');
       await loadPasskeys();
     } catch (err) {
@@ -81,9 +86,14 @@ export function Account() {
           <h1>Account</h1>
           <p>{user?.email}</p>
         </div>
-        <button type="button" onClick={handleAddPasskey} disabled={busy || !passkeysSupported}>
-          {busy ? 'Working...' : 'Add passkey'}
-        </button>
+        <form onSubmit={handleAddPasskey}>
+          <label htmlFor="enrollment-password">Confirm your password to add a passkey</label>
+          <input id="enrollment-password" type="password" autoComplete="current-password"
+            required value={password} onChange={(event) => setPassword(event.target.value)} />
+          <button type="submit" disabled={busy || !passkeysSupported}>
+            {busy ? 'Working...' : 'Add passkey'}
+          </button>
+        </form>
       </div>
 
       {error && <div className="error" role="alert">{error}</div>}

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -10,14 +11,17 @@ import (
 	webauthnlib "github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
 
+	"github.com/ziyangli/fsrs/backend/internal/middleware"
 	"github.com/ziyangli/fsrs/backend/internal/model"
 	"github.com/ziyangli/fsrs/backend/internal/repository"
 )
 
-const (
-	passkeySessionCookieName       = "webauthn_session"
-	securePasskeySessionCookieName = "__Host-webauthn-session"
-)
+const ceremonyHeader = "X-Passkey-Ceremony"
+
+type passkeyOptions struct {
+	CeremonyID uuid.UUID `json:"ceremonyId"`
+	Options    any       `json:"options"`
+}
 
 type authPasskeyStore interface {
 	GetOrCreateWebAuthnUser(ctx context.Context, user *model.User, rpid string) (*repository.WebAuthnUser, error)
@@ -35,7 +39,7 @@ func (h *AuthHandler) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	userID, ok := requireUserID(w, r)
+	userID, ok := requireRecentPasskeyLogin(w, r)
 	if !ok {
 		return
 	}
@@ -75,7 +79,7 @@ func (h *AuthHandler) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	sessionID, expiresAt, err := h.passkeyRepo.CreateSession(
+	sessionID, _, err := h.passkeyRepo.CreateSession(
 		r.Context(),
 		h.webAuthnRPID,
 		repository.PasskeySessionPurposeRegistration,
@@ -86,9 +90,8 @@ func (h *AuthHandler) BeginPasskeyRegistration(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	h.setPasskeySessionCookie(w, sessionID, expiresAt)
-
-	writeJSON(w, http.StatusOK, creation.Response)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, passkeyOptions{sessionID, creation.Response})
 }
 
 func (h *AuthHandler) FinishPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
@@ -96,12 +99,12 @@ func (h *AuthHandler) FinishPasskeyRegistration(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	userID, ok := requireUserID(w, r)
+	userID, ok := requireRecentPasskeyLogin(w, r)
 	if !ok {
 		return
 	}
 
-	sessionID, ok := h.passkeySessionIDFromRequest(w, r)
+	sessionID, ok := passkeySessionIDFromRequest(w, r)
 	if !ok {
 		return
 	}
@@ -113,7 +116,6 @@ func (h *AuthHandler) FinishPasskeyRegistration(w http.ResponseWriter, r *http.R
 		&userID,
 		time.Now(),
 	)
-	h.clearPasskeySessionCookie(w)
 	if err == repository.ErrNotFound {
 		http.Error(w, "Passkey registration expired", http.StatusBadRequest)
 		return
@@ -175,7 +177,7 @@ func (h *AuthHandler) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	sessionID, expiresAt, err := h.passkeyRepo.CreateSession(
+	sessionID, _, err := h.passkeyRepo.CreateSession(
 		r.Context(),
 		h.webAuthnRPID,
 		repository.PasskeySessionPurposeLogin,
@@ -186,9 +188,8 @@ func (h *AuthHandler) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	h.setPasskeySessionCookie(w, sessionID, expiresAt)
-
-	writeJSON(w, http.StatusOK, assertion.Response)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, passkeyOptions{sessionID, assertion.Response})
 }
 
 func (h *AuthHandler) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +197,7 @@ func (h *AuthHandler) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	sessionID, ok := h.passkeySessionIDFromRequest(w, r)
+	sessionID, ok := passkeySessionIDFromRequest(w, r)
 	if !ok {
 		return
 	}
@@ -208,7 +209,6 @@ func (h *AuthHandler) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request)
 		nil,
 		time.Now(),
 	)
-	h.clearPasskeySessionCookie(w)
 	if err == repository.ErrNotFound {
 		http.Error(w, "Passkey login expired", http.StatusUnauthorized)
 		return
@@ -235,11 +235,25 @@ func (h *AuthHandler) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Invalid passkey", http.StatusUnauthorized)
 		return
 	}
-	if authenticatedUser.User.EmailVerifiedAt == nil {
+	h.completePasskeyLogin(w, r, authenticatedUser.User, credential)
+}
+
+func (h *AuthHandler) completePasskeyLogin(w http.ResponseWriter, r *http.Request, user *model.User, credential *webauthnlib.Credential) {
+	if user.EmailVerifiedAt == nil {
 		http.Error(w, "Email not verified", http.StatusForbidden)
 		return
 	}
-	if err := h.passkeyRepo.UpdateCredential(r.Context(), h.webAuthnRPID, authenticatedUser.User.ID, credential); err != nil {
+	if credential.Authenticator.CloneWarning {
+		log.Printf("Rejected passkey login for user %s: authenticator clone warning", user.ID)
+		http.Error(w, "Invalid passkey", http.StatusUnauthorized)
+		return
+	}
+	if err := h.passkeyRepo.UpdateCredential(r.Context(), h.webAuthnRPID, user.ID, credential); err != nil {
+		if errors.Is(err, repository.ErrPasskeyCounter) {
+			log.Printf("Rejected passkey login for user %s: signature counter did not advance", user.ID)
+			http.Error(w, "Invalid passkey", http.StatusUnauthorized)
+			return
+		}
 		if errors.Is(err, repository.ErrNotFound) {
 			http.Error(w, "Invalid passkey", http.StatusUnauthorized)
 			return
@@ -247,15 +261,15 @@ func (h *AuthHandler) FinishPasskeyLogin(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.setTokenCookie(w, authenticatedUser.User.ID.String(), authenticatedUser.User.TokenVersion); err != nil {
+	if err := h.setTokenCookie(w, user.ID.String(), user.TokenVersion); err != nil {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, authResponse{
-		ID:            authenticatedUser.User.ID.String(),
-		Email:         authenticatedUser.User.Email,
-		EmailVerified: authenticatedUser.User.EmailVerifiedAt != nil,
+		ID:            user.ID.String(),
+		Email:         user.Email,
+		EmailVerified: user.EmailVerifiedAt != nil,
 	})
 }
 
@@ -312,75 +326,26 @@ func (h *AuthHandler) requirePasskeyDependencies(w http.ResponseWriter) bool {
 	return true
 }
 
-func (h *AuthHandler) passkeySessionCookieName() string {
-	if h.secureCookies {
-		return securePasskeySessionCookieName
+func requireRecentPasskeyLogin(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, ok := requireUserID(w, r)
+	if !ok {
+		return uuid.Nil, false
 	}
-
-	return passkeySessionCookieName
+	age := time.Since(middleware.LoginTime(r.Context()))
+	if age < 0 || age >= 5*time.Minute {
+		http.Error(w, "Sign in again to add a passkey", http.StatusForbidden)
+		return uuid.Nil, false
+	}
+	return id, true
 }
 
-func (h *AuthHandler) setPasskeySessionCookie(w http.ResponseWriter, sessionID uuid.UUID, expiresAt time.Time) {
-	maxAge := int(time.Until(expiresAt).Seconds())
-	if maxAge < 1 {
-		maxAge = 1
+func passkeySessionIDFromRequest(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.Header.Get(ceremonyHeader))
+	if err != nil || id == uuid.Nil {
+		http.Error(w, "Invalid passkey ceremony", http.StatusBadRequest)
+		return uuid.Nil, false
 	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     h.passkeySessionCookieName(),
-		Value:    sessionID.String(),
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   h.secureCookies,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   maxAge,
-		Expires:  expiresAt,
-	})
-}
-
-func (h *AuthHandler) clearPasskeySessionCookie(w http.ResponseWriter) {
-	names := []string{h.passkeySessionCookieName()}
-	if h.secureCookies {
-		names = append(names, passkeySessionCookieName)
-	}
-
-	for _, name := range names {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    "",
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   h.secureCookies,
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   -1,
-			Expires:  time.Unix(0, 0),
-		})
-	}
-}
-
-func (h *AuthHandler) passkeySessionIDFromRequest(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	names := []string{passkeySessionCookieName}
-	if h.secureCookies {
-		names = []string{securePasskeySessionCookieName}
-	}
-
-	for _, name := range names {
-		cookie, err := r.Cookie(name)
-		if err != nil {
-			continue
-		}
-
-		sessionID, err := uuid.Parse(cookie.Value)
-		if err != nil {
-			http.Error(w, "Invalid passkey session", http.StatusBadRequest)
-			return uuid.Nil, false
-		}
-
-		return sessionID, true
-	}
-
-	http.Error(w, "Passkey session not found", http.StatusBadRequest)
-	return uuid.Nil, false
+	return id, true
 }
 
 func limitWebAuthnResponseBody(w http.ResponseWriter, r *http.Request) {

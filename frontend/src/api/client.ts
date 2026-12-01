@@ -111,15 +111,21 @@ export async function login(email: string, password: string): Promise<User> {
   });
 }
 
-export async function beginPasskeyLogin(): Promise<PublicKeyCredentialRequestOptionsJSON> {
-  return request<PublicKeyCredentialRequestOptionsJSON>('/auth/passkeys/login/options', {
+interface PasskeyCeremony<T> {
+  ceremonyId: string;
+  options: T;
+}
+
+export async function beginPasskeyLogin(): Promise<PasskeyCeremony<PublicKeyCredentialRequestOptionsJSON>> {
+  return request<PasskeyCeremony<PublicKeyCredentialRequestOptionsJSON>>('/auth/passkeys/login/options', {
     method: 'POST',
   });
 }
 
-export async function finishPasskeyLogin(response: AuthenticationResponseJSON): Promise<User> {
+export async function finishPasskeyLogin(ceremonyId: string, response: AuthenticationResponseJSON): Promise<User> {
   return request<User>('/auth/passkeys/login/verify', {
     method: 'POST',
+    headers: { 'X-Passkey-Ceremony': ceremonyId },
     body: JSON.stringify(response),
     notifyUnauthorized: false,
   });
@@ -129,15 +135,16 @@ export async function listPasskeys(): Promise<Passkey[]> {
   return request<Passkey[]>('/auth/passkeys');
 }
 
-export async function beginPasskeyRegistration(): Promise<PublicKeyCredentialCreationOptionsJSON> {
-  return request<PublicKeyCredentialCreationOptionsJSON>('/auth/passkeys/register/options', {
+export async function beginPasskeyRegistration(): Promise<PasskeyCeremony<PublicKeyCredentialCreationOptionsJSON>> {
+  return request<PasskeyCeremony<PublicKeyCredentialCreationOptionsJSON>>('/auth/passkeys/register/options', {
     method: 'POST',
   });
 }
 
-export async function finishPasskeyRegistration(response: RegistrationResponseJSON): Promise<ApiMessageResponse> {
+export async function finishPasskeyRegistration(ceremonyId: string, response: RegistrationResponseJSON): Promise<ApiMessageResponse> {
   return request<ApiMessageResponse>('/auth/passkeys/register/verify', {
     method: 'POST',
+    headers: { 'X-Passkey-Ceremony': ceremonyId },
     body: JSON.stringify(response),
   });
 }

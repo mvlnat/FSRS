@@ -126,7 +126,7 @@ func TestRateLimiter_IgnoresSpoofedXForwardedFor(t *testing.T) {
 	}
 }
 
-func TestRateLimiter_IgnoresProxyHeaderFromPublicRemoteAddr(t *testing.T) {
+func TestRateLimiter_UsesProxyHeaderFromPublicRemoteAddr(t *testing.T) {
 	rl := NewRateLimiter(1, time.Second)
 	rl.SetTrustProxy(true)
 
@@ -148,8 +148,8 @@ func TestRateLimiter_IgnoresProxyHeaderFromPublicRemoteAddr(t *testing.T) {
 	req.Header.Set("X-Real-IP", "10.0.0.2")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Errorf("2nd request: got status %d, want %d", rec.Code, http.StatusTooManyRequests)
+	if rec.Code != http.StatusOK {
+		t.Errorf("2nd request: got status %d, want %d", rec.Code, http.StatusOK)
 	}
 }
 
@@ -189,5 +189,21 @@ func TestRateLimiter_WindowExpiry(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("3rd request after expiry: got status %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestClientIPForwardedChain(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.2:8080"
+	r.Header.Set("X-Forwarded-For", "198.51.100.1, 198.51.100.2")
+	if got := clientIPFromRequest(r, true); got != "198.51.100.1" {
+		t.Fatalf("trusted first address = %s", got)
+	}
+	if got := clientIPFromRequest(r, false); got != "203.0.113.2" {
+		t.Fatalf("untrusted peer = %s", got)
+	}
+	r.Header.Set("X-Forwarded-For", "invalid, 198.51.100.2")
+	if got := clientIPFromRequest(r, true); got != "203.0.113.2" {
+		t.Fatalf("invalid first address selected %s", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	webauthnlib "github.com/go-webauthn/webauthn/webauthn"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
 	"github.com/ziyangli/fsrs/backend/internal/middleware"
@@ -20,6 +21,7 @@ import (
 )
 
 type fakeAuthPasskeyStore struct {
+	updateErr     error
 	getOrCreateFn func(
 		ctx context.Context,
 		user *model.User,
@@ -77,7 +79,7 @@ func (f fakeAuthPasskeyStore) UpdateCredential(
 	uuid.UUID,
 	*webauthnlib.Credential,
 ) error {
-	return nil
+	return f.updateErr
 }
 
 func (f fakeAuthPasskeyStore) ListCredentials(
@@ -189,12 +191,18 @@ func TestAuthHandler_BeginPasskeyLoginRequiresUserVerification(t *testing.T) {
 		t.Fatalf("session user verification = %q, want %q", storedSession.UserVerification, protocol.VerificationRequired)
 	}
 
-	var response protocol.PublicKeyCredentialRequestOptions
+	var response struct {
+		CeremonyID uuid.UUID
+		Options    protocol.PublicKeyCredentialRequestOptions
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if response.UserVerification != protocol.VerificationRequired {
-		t.Fatalf("response user verification = %q, want %q", response.UserVerification, protocol.VerificationRequired)
+	if response.CeremonyID == uuid.Nil {
+		t.Fatal("missing ceremony ID")
+	}
+	if response.Options.UserVerification != protocol.VerificationRequired {
+		t.Fatalf("response user verification = %q, want %q", response.Options.UserVerification, protocol.VerificationRequired)
 	}
 }
 
@@ -229,8 +237,7 @@ func TestAuthHandler_FinishPasskeyRegistrationLimitsResponseBody(t *testing.T) {
 	}
 	body := newCountingReadCloser(defaultJSONBodyLimit + 64*1024)
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/register/verify", body)
-	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, userID))
-	req.AddCookie(&http.Cookie{Name: passkeySessionCookieName, Value: uuid.NewString()})
+	req.Header.Set(ceremonyHeader, uuid.NewString())
 	rec := httptest.NewRecorder()
 
 	h := &AuthHandler{
@@ -269,42 +276,67 @@ func TestAuthHandler_FinishPasskeyRegistrationLimitsResponseBody(t *testing.T) {
 		webAuthnRPID: "localhost",
 	}
 
-	h.FinishPasskeyRegistration(rec, req)
+	serveWithLogin(t, h.FinishPasskeyRegistration, rec, req, userID, time.Now())
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
-	if body.read > defaultJSONBodyLimit+1 {
+	if body.read == 0 || body.read > defaultJSONBodyLimit+1 {
 		t.Fatalf("read %d bytes, want no more than %d", body.read, defaultJSONBodyLimit+1)
 	}
 }
 
-func TestAuthHandler_SecurePasskeySessionIgnoresLegacyCookie(t *testing.T) {
-	h := &AuthHandler{secureCookies: true}
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/login/verify", nil)
-	req.AddCookie(&http.Cookie{Name: passkeySessionCookieName, Value: uuid.NewString()})
-	rec := httptest.NewRecorder()
-
-	if _, ok := h.passkeySessionIDFromRequest(rec, req); ok {
-		t.Fatal("expected legacy passkey session cookie to be ignored in secure mode")
+func serveWithLogin(t *testing.T, handler http.HandlerFunc, rec *httptest.ResponseRecorder, req *http.Request, id uuid.UUID, loginAt time.Time) {
+	t.Helper()
+	claims := middleware.TokenClaims{RegisteredClaims: jwt.RegisteredClaims{
+		Subject: id.String(), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}}
+	if !loginAt.IsZero() {
+		claims.IssuedAt = jwt.NewNumericDate(loginAt)
 	}
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	middleware.NewAuthMiddleware("test-secret", nil).Handler(handler).ServeHTTP(rec, req)
+}
+
+func TestRegistrationRequiresRecentLoginAtBothEnds(t *testing.T) {
+	h := &AuthHandler{userRepo: fakeAuthUserStore{}, passkeyRepo: fakeAuthPasskeyStore{}, webAuthn: &webauthnlib.WebAuthn{}, webAuthnRPID: "localhost"}
+	for _, endpoint := range []http.HandlerFunc{h.BeginPasskeyRegistration, h.FinishPasskeyRegistration} {
+		for _, issued := range []time.Time{{}, time.Now().Add(-6 * time.Minute), time.Now().Add(time.Minute)} {
+			rec := httptest.NewRecorder()
+			serveWithLogin(t, endpoint, rec, httptest.NewRequest(http.MethodPost, "/", nil), uuid.New(), issued)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("issued %v: status %d", issued, rec.Code)
+			}
+		}
 	}
 }
 
-func TestAuthHandler_SecurePasskeySessionReadsSecureCookie(t *testing.T) {
-	sessionID := uuid.New()
-	h := &AuthHandler{secureCookies: true}
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/passkeys/login/verify", nil)
-	req.AddCookie(&http.Cookie{Name: securePasskeySessionCookieName, Value: sessionID.String()})
-	rec := httptest.NewRecorder()
-
-	got, ok := h.passkeySessionIDFromRequest(rec, req)
-	if !ok {
-		t.Fatalf("expected secure passkey session cookie to be accepted; body=%s", rec.Body.String())
-	}
-	if got != sessionID {
-		t.Fatalf("session ID = %s, want %s", got, sessionID)
+func TestPasskeyCounterDecisionsBeforeJWT(t *testing.T) {
+	now := time.Now()
+	user := &model.User{ID: uuid.New(), EmailVerifiedAt: &now}
+	for _, tc := range []struct {
+		name      string
+		warning   bool
+		updateErr error
+		status    int
+	}{
+		{"clone warning", true, nil, http.StatusUnauthorized},
+		{"counter race", false, repository.ErrPasskeyCounter, http.StatusUnauthorized},
+		{"successful assertion", false, nil, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &AuthHandler{passkeyRepo: fakeAuthPasskeyStore{updateErr: tc.updateErr}, jwtSecret: []byte("test-secret")}
+			cred := &webauthnlib.Credential{}
+			cred.Authenticator.CloneWarning = tc.warning
+			rec := httptest.NewRecorder()
+			h.completePasskeyLogin(rec, httptest.NewRequest(http.MethodPost, "/", nil), user, cred)
+			if rec.Code != tc.status || (len(rec.Result().Cookies()) != 0) != (tc.status == http.StatusOK) {
+				t.Fatalf("status %d, cookies %v", rec.Code, len(rec.Result().Cookies()))
+			}
+		})
 	}
 }

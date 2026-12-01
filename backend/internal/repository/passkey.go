@@ -16,6 +16,8 @@ import (
 	"github.com/ziyangli/fsrs/backend/internal/model"
 )
 
+var ErrPasskeyCounter = errors.New("passkey signature counter did not advance")
+
 const webAuthnUserHandleBytes = 64
 
 type PasskeySessionPurpose string
@@ -205,20 +207,43 @@ func (r *PasskeyRepository) UpdateCredential(
 		return err
 	}
 
-	result, err := r.db.Pool.Exec(ctx, `
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	// Read the existing MessagePack record under the row lock, including for
+	// credentials enrolled before atomic counter updates were introduced.
+	var stored []byte
+	err = tx.QueryRow(ctx, `
+		SELECT credential FROM webauthn_credentials
+		WHERE rpid = $1 AND user_id = $2 AND credential_id = $3
+		FOR UPDATE
+	`, rpid, userID, credential.ID).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var previous webauthn.Credential
+	if _, err := previous.UnmarshalMsg(stored); err != nil {
+		return err
+	}
+	oldCount, newCount := previous.Authenticator.SignCount, credential.Authenticator.SignCount
+	if (oldCount != 0 || newCount != 0) && newCount <= oldCount {
+		return ErrPasskeyCounter
+	}
+	_, err = tx.Exec(ctx, `
 		UPDATE webauthn_credentials
-		SET credential = $4,
-		    last_used_at = NOW()
+		SET credential = $4, last_used_at = NOW()
 		WHERE rpid = $1 AND user_id = $2 AND credential_id = $3
 	`, rpid, userID, credential.ID, payload)
 	if err != nil {
 		return err
 	}
-	if result.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (r *PasskeyRepository) ListCredentials(ctx context.Context, rpid string, userID uuid.UUID) ([]PasskeySummary, error) {

@@ -20,6 +20,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-fsrs}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-fsrs}?sslmode=${DATABASE_SSLMODE:-disable}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       SECURE_COOKIES: ${SECURE_COOKIES:-true}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
       TRUST_PROXY_HEADERS: "true"
       APP_BASE_URL: ${APP_BASE_URL:-https://fsrs.ziyang.li}
       SMTP_HOST: ${SMTP_HOST:-}

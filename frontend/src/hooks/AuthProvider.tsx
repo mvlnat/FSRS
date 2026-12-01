@@ -81,11 +81,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const loginWithPasskey = async () => {
-    setState((current) => ({ ...current, loading: true, error: null }));
+    setState((current) => ({ ...current, error: null }));
     try {
-      const optionsJSON = await api.beginPasskeyLogin();
+      const { ceremonyId, options: optionsJSON } = await api.beginPasskeyLogin();
       const response = await startAuthentication({ optionsJSON });
-      const user = await api.finishPasskeyLogin(response);
+      const user = await api.finishPasskeyLogin(ceremonyId, response);
       setAuthenticated(user);
       return user;
     } catch (err) {

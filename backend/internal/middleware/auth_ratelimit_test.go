@@ -138,12 +138,12 @@ func TestAuthRateLimitMiddleware_UsesTrustedProxyHeader(t *testing.T) {
 	}
 }
 
-func TestAuthRateLimitMiddleware_IgnoresProxyHeaderFromPublicRemoteAddr(t *testing.T) {
+func TestAuthRateLimitMiddleware_UsesProxyHeaderFromPublicRemoteAddr(t *testing.T) {
 	middleware := NewAuthRateLimitMiddleware(
 		fakeAuthThrottle{
 			allowFn: func(_ context.Context, _ string, key string, _ int, _ time.Duration, _ time.Duration) (bool, time.Duration, error) {
-				if key != "203.0.113.10" {
-					t.Fatalf("key = %q, want %q", key, "203.0.113.10")
+				if key != "198.51.100.20" {
+					t.Fatalf("key = %q, want %q", key, "198.51.100.20")
 				}
 				return true, 0, nil
 			},

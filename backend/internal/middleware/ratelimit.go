@@ -83,7 +83,7 @@ func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 }
 
 // getClientIP extracts the client IP address from the request.
-// When proxy trust is enabled, prefer X-Real-IP from local/private proxy hops.
+// When proxy trust is enabled, prefer X-Real-IP then the first X-Forwarded-For address.
 func (rl *RateLimiter) getClientIP(r *http.Request) string {
 	return clientIPFromRequest(r, rl.trustProxy)
 }

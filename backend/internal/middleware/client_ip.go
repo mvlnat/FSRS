@@ -7,39 +7,20 @@ import (
 )
 
 func clientIPFromRequest(r *http.Request, trustProxy bool) string {
-	remoteIP, fallback := remoteIPFromRequest(r)
-	if trustProxy && isTrustedProxyRemoteIP(remoteIP) {
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if parsedIP := net.ParseIP(realIP); parsedIP != nil {
-				return parsedIP.String()
+	if trustProxy {
+		firstForwarded, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
+		for _, value := range []string{r.Header.Get("X-Real-IP"), firstForwarded} {
+			if ip := net.ParseIP(strings.TrimSpace(value)); ip != nil {
+				return ip.String()
 			}
 		}
 	}
-
-	return fallback
-}
-
-func remoteIPFromRequest(r *http.Request) (net.IP, string) {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		remoteAddr := strings.TrimSpace(r.RemoteAddr)
-		if parsedIP := net.ParseIP(remoteAddr); parsedIP != nil {
-			return parsedIP, parsedIP.String()
-		}
-		return nil, r.RemoteAddr
+		host = strings.TrimSpace(r.RemoteAddr)
 	}
-
-	if parsedIP := net.ParseIP(ip); parsedIP != nil {
-		return parsedIP, parsedIP.String()
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
 	}
-
-	return nil, ip
-}
-
-func isTrustedProxyRemoteIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	return host
 }

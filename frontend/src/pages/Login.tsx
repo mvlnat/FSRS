@@ -10,6 +10,7 @@ export function Login() {
   const [error, setError] = useState('');
   const [emailNotVerified, setEmailNotVerified] = useState(false);
   const [resendStatus, setResendStatus] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const [passkeyPending, setPasskeyPending] = useState(false);
   const { login, loginWithPasskey, loading } = useAuth();
   const { enterDemo } = useDemo();
   const navigate = useNavigate();
@@ -53,6 +54,7 @@ export function Login() {
   };
 
   const handlePasskeyLogin = async () => {
+    setPasskeyPending(true);
     setError('');
     setEmailNotVerified(false);
     setResendStatus('idle');
@@ -61,6 +63,8 @@ export function Login() {
       navigate('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Passkey login failed');
+    } finally {
+      setPasskeyPending(false);
     }
   };
 
@@ -113,7 +117,7 @@ export function Login() {
             required
           />
         </div>
-        <button type="submit" disabled={loading}>
+        <button type="submit" disabled={loading || passkeyPending}>
           {loading ? 'Loading...' : 'Login'}
         </button>
       </form>
@@ -126,13 +130,13 @@ export function Login() {
       <div className="demo-divider">
         <span>or</span>
       </div>
-      <button type="button" onClick={handlePasskeyLogin} className="btn-passkey" disabled={loading}>
+      <button type="button" onClick={handlePasskeyLogin} className="btn-passkey" disabled={loading || passkeyPending}>
         Sign in with passkey
       </button>
       <div className="demo-divider">
         <span>or</span>
       </div>
-      <button type="button" onClick={handleTryDemo} className="btn-demo">
+      <button type="button" onClick={handleTryDemo} disabled={passkeyPending} className="btn-demo">
         Try Demo
       </button>
       <p className="demo-hint">

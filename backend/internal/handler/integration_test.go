@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
 
 	"github.com/ziyangli/fsrs/backend/internal/bootstrap"
 	"github.com/ziyangli/fsrs/backend/internal/handler"
@@ -125,6 +128,9 @@ func TestMain(m *testing.M) {
 
 func setupTestSchema(ctx context.Context) error {
 	if _, err := testDB.Pool.Exec(ctx, `
+		DROP TABLE IF EXISTS webauthn_sessions;
+		DROP TABLE IF EXISTS webauthn_credentials;
+		DROP TABLE IF EXISTS webauthn_users;
 		DROP TABLE IF EXISTS auth_throttles CASCADE;
 		DROP TABLE IF EXISTS auth_email_tokens CASCADE;
 		DROP TABLE IF EXISTS reviews CASCADE;
@@ -144,6 +150,9 @@ func setupTestSchema(ctx context.Context) error {
 
 func cleanupTestDB(ctx context.Context) {
 	testDB.Pool.Exec(ctx, `
+		DROP TABLE IF EXISTS webauthn_sessions;
+		DROP TABLE IF EXISTS webauthn_credentials;
+		DROP TABLE IF EXISTS webauthn_users;
 		DROP TABLE IF EXISTS auth_throttles CASCADE;
 		DROP TABLE IF EXISTS auth_email_tokens CASCADE;
 		DROP TABLE IF EXISTS reviews CASCADE;
@@ -1504,5 +1513,87 @@ func TestIntegration_Authorization(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("expected 403 Forbidden when deleting another user's deck, got %d", rec.Code)
+	}
+}
+
+func TestPasskeyStorageAfterSchemaReset(t *testing.T) {
+	ctx := context.Background()
+	for _, table := range []string{"webauthn_users", "webauthn_sessions", "webauthn_credentials"} {
+		var fk bool
+		err := testDB.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_constraint
+			WHERE conrelid = $1::regclass AND confrelid = 'users'::regclass AND contype = 'f')`, table).Scan(&fk)
+		if err != nil || !fk {
+			t.Fatalf("%s user foreign key: %v, %v", table, fk, err)
+		}
+	}
+	repo := repository.NewPasskeyRepository(testDB)
+	user, err := repository.NewUserRepository(testDB).Create(ctx, "passkey-storage@example.com", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := webauthn.Credential{ID: []byte("test-key")}
+	if err := repo.SaveCredential(ctx, "localhost", user.ID, &cred); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		count uint32
+		want  error
+	}{
+		{0, nil}, {0, nil}, {10, nil}, {12, nil}, {11, repository.ErrPasskeyCounter},
+		{12, repository.ErrPasskeyCounter}, {0, repository.ErrPasskeyCounter}, {13, nil},
+	} {
+		cred.Authenticator.SignCount = step.count
+		err := repo.UpdateCredential(ctx, "localhost", user.ID, &cred)
+		if !errors.Is(err, step.want) {
+			t.Fatalf("count %d: got %v, want %v", step.count, err, step.want)
+		}
+	}
+
+	// Two independent assertions observed the same prior count. Exactly one
+	// transaction can accept the next value for this credential.
+	cred.Authenticator.SignCount = 14
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func(assertion webauthn.Credential) {
+			<-start
+			results <- repo.UpdateCredential(ctx, "localhost", user.ID, &assertion)
+		}(cred)
+	}
+	close(start)
+	firstErr, secondErr := <-results, <-results
+	if !(firstErr == nil && errors.Is(secondErr, repository.ErrPasskeyCounter) ||
+		secondErr == nil && errors.Is(firstErr, repository.ErrPasskeyCounter)) {
+		t.Fatalf("concurrent assertions: %v, %v", firstErr, secondErr)
+	}
+}
+
+func TestIndependentPasskeyCeremonies(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewPasskeyRepository(testDB)
+	now := time.Now()
+	const purpose = repository.PasskeySessionPurposeLogin
+	begin := func(challenge string) uuid.UUID {
+		id, _, err := repo.CreateSession(ctx, "localhost", purpose, nil, webauthn.SessionData{Challenge: challenge, Expires: now.Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first, second := begin("first"), begin("second")
+	for _, tab := range []struct {
+		id        uuid.UUID
+		challenge string
+	}{{first, "first"}, {second, "second"}} {
+		session, err := repo.ConsumeSession(ctx, "localhost", purpose, tab.id, nil, now)
+		if err != nil || session.Challenge != tab.challenge {
+			t.Fatalf("ceremony: %v, %v", session, err)
+		}
+		if _, err := repo.ConsumeSession(ctx, "localhost", purpose, tab.id, nil, now); !errors.Is(err, repository.ErrNotFound) {
+			t.Fatalf("replay: %v", err)
+		}
+	}
+	if _, err := repo.ConsumeSession(ctx, "localhost", purpose, begin("expired"), nil, now.Add(2*time.Minute)); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("expired ceremony: %v", err)
 	}
 }

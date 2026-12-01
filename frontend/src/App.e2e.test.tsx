@@ -1,10 +1,13 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import App from './App';
 import { disableDemoMode, enableDemoMode } from './demo/demoApi';
 import { createMockApiServer } from './test/mockApiServer';
 import type { CardWithState, Deck, User } from './types';
+
+vi.mock('@simplewebauthn/browser', { spy: true });
 
 describe('App end-to-end flows', () => {
   let restoreServer: (() => void) | undefined;
@@ -14,6 +17,66 @@ describe('App end-to-end flows', () => {
     restoreServer = undefined;
     disableDemoMode();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('keeps login mounted and shows a rejected passkey prompt', async () => {
+    const server = createMockApiServer();
+    restoreServer = server.restore;
+    const fetch = window.fetch;
+    const request = vi.spyOn(window, 'fetch').mockImplementation((input, init) =>
+      String(input).endsWith('/passkeys/login/options')
+        ? Promise.resolve(Response.json({ ceremonyId: 'tab-a', options: { challenge: '1234' } }))
+        : fetch(input, init));
+    let cancel!: (reason: Error) => void;
+    const prompt = vi.mocked(startAuthentication).mockImplementation(() =>
+      new Promise((_, reject) => { cancel = reject; }));
+    try {
+      window.history.replaceState({}, '', '/login');
+      render(<App />);
+      const button = await screen.findByRole('button', { name: 'Sign in with passkey' });
+      await userEvent.click(button);
+      await waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+      expect(button).toBeDisabled();
+      cancel(new Error('Passkey prompt cancelled'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Passkey prompt cancelled');
+      expect(button).toBeEnabled();
+    } finally {
+      prompt.mockRestore();
+      request.mockRestore();
+    }
+  });
+
+  it('requires a correct current password before starting enrollment', async () => {
+    const currentUser = { id: 'user-a', email: 'ada@example.com' };
+    const server = createMockApiServer({
+      currentUser, users: [{ user: currentUser, password: 'correct-password' }],
+    });
+    restoreServer = server.restore;
+    const fetch = window.fetch;
+    const begin = vi.fn(() => Promise.resolve(new Response('Enrollment started', { status: 503 })));
+    const request = vi.spyOn(window, 'fetch').mockImplementation((input, init) => {
+      if (String(input).endsWith('/passkeys/register/options')) return begin();
+      if (String(input).endsWith('/auth/passkeys')) return Promise.resolve(Response.json([]));
+      return fetch(input, init);
+    });
+    vi.mocked(browserSupportsWebAuthn).mockReturnValue(true);
+    try {
+      window.history.replaceState({}, '', '/account');
+      render(<App />);
+      const password = await screen.findByLabelText('Confirm your password to add a passkey');
+      const add = screen.getByRole('button', { name: 'Add passkey' });
+      const user = userEvent.setup();
+      await user.type(password, 'wrong-password');
+      await user.click(add);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Invalid credentials');
+      expect(begin).not.toHaveBeenCalled();
+      await user.type(password, 'correct-password');
+      await user.click(add);
+      await waitFor(() => expect(begin).toHaveBeenCalledOnce());
+    } finally {
+      vi.mocked(browserSupportsWebAuthn).mockRestore();
+      request.mockRestore();
+    }
   });
 
   it('supports registering, logging in, creating a deck, and adding a card', async () => {

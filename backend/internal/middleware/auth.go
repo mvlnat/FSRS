@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 type contextKey string
 
 const (
+	loginTimeKey          contextKey = "loginTime"
 	UserIDKey             contextKey = "userID"
 	LegacyTokenCookieName            = "token"
 	SecureTokenCookieName            = "__Host-token"
@@ -91,6 +93,9 @@ func (m *AuthMiddleware) Handler(next http.Handler) http.Handler {
 		}
 
 		ctx := context.WithValue(r.Context(), UserIDKey, userID)
+		if claims.IssuedAt != nil {
+			ctx = context.WithValue(ctx, loginTimeKey, claims.IssuedAt.Time)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -112,4 +117,10 @@ func (m *AuthMiddleware) tokenFromRequest(r *http.Request) string {
 func GetUserID(ctx context.Context) (uuid.UUID, bool) {
 	userID, ok := ctx.Value(UserIDKey).(uuid.UUID)
 	return userID, ok
+}
+
+// LoginTime returns the issuance time from the verified login token.
+func LoginTime(ctx context.Context) time.Time {
+	loginTime, _ := ctx.Value(loginTimeKey).(time.Time)
+	return loginTime
 }

@@ -76,7 +76,10 @@ describe('api client', () => {
     ));
 
     try {
-      await expect(finishPasskeyLogin(credential)).rejects.toMatchObject({ status: 401 });
+      await expect(finishPasskeyLogin('tab-a', credential)).rejects.toMatchObject({ status: 401 });
+      expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Passkey-Ceremony': 'tab-a' }),
+      }));
 
       expect(onSessionExpired).not.toHaveBeenCalled();
     } finally {

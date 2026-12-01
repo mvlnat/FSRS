@@ -164,7 +164,7 @@ describe('AuthProvider', () => {
       type: 'public-key',
     };
     mockedApi.getMe.mockRejectedValue(new Error('missing session'));
-    mockedApi.beginPasskeyLogin.mockResolvedValue(optionsJSON);
+    mockedApi.beginPasskeyLogin.mockResolvedValue({ ceremonyId: 'tab-a', options: optionsJSON });
     mockedStartAuthentication.mockResolvedValue(credentialJSON);
     mockedApi.finishPasskeyLogin.mockResolvedValue(sessionUser);
     const user = userEvent.setup();
@@ -182,7 +182,7 @@ describe('AuthProvider', () => {
     });
     expect(mockedApi.beginPasskeyLogin).toHaveBeenCalledOnce();
     expect(mockedStartAuthentication).toHaveBeenCalledWith({ optionsJSON });
-    expect(mockedApi.finishPasskeyLogin).toHaveBeenCalledWith(credentialJSON);
+    expect(mockedApi.finishPasskeyLogin).toHaveBeenCalledWith('tab-a', credentialJSON);
     expect(screen.getByTestId('error')).toHaveTextContent('none');
   });
 
